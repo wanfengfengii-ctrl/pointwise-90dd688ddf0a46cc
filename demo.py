@@ -60,9 +60,31 @@ def run_demo(workshop):
     }
 
 
+def run_recovery_drill():
+    """Exercise the acceptance-library rollback drill over real HTTP.
+
+    The drill signs a preserved old piece and a new piece whose reply is lost,
+    restores the pre-signing acceptance backup, then reads the lost piece back
+    from a single online bench and reclaims its original number on resubmit.
+    """
+    import recovery_lab
+
+    observation = recovery_lab.smoke()
+    checks = {
+        'preserved_width_215': observation['preserved_width'] == 215,
+        'signed_width_215': observation['signed_width'] == 215,
+        'rollback_old_number_read_200': observation['old_number_read_status'] == 200,
+        'reverse_resubmit_kept_original_number': observation['retry_kept_number'] is True,
+    }
+    if not all(checks.values()):
+        raise AssertionError(f'recovery rollback drill failed: {checks} observation={observation}')
+    return {'case_id': 'v7.acceptance_rollback_reclaim', 'checks': checks, 'observation': observation}
+
+
 def main():
     with WorkshopFixture() as workshop:
         record = run_demo(workshop)
+    record['recovery_drill'] = run_recovery_drill()
     print('POINTWISE_SCENARIO ' + json.dumps(record, ensure_ascii=False, sort_keys=True))
 
 

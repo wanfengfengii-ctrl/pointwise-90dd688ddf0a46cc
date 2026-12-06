@@ -5,15 +5,20 @@ import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import sqlite3
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote, unquote, urlsplit
-from urllib.request import ProxyHandler, build_opener
+from urllib.parse import unquote, urlsplit
 
 from app.bench.load import BenchTicketConflict, load_claim, resolve_loaded_ticket
 from app.bench.make import MakeConflict, make_fixed
+from app.bench.records import (
+    UnknownJoinRecord,
+    fetch_join_record,
+    fetch_order_join_record,
+    store_join_record,
+)
 from app.bench.receipts import ReceiptReplayConflict, get_receipt
-from app.bench.store import BenchStore
+from app.bench.store import BenchStore, JoinRecordConflict
 from app.bench.trial import InvalidTrialInterval, record_trial
+from app.joins.archive import ArchiveUnavailable, BenchArchive
 from app.joins.evidence import JoinEvidenceConflict
 from app.joins.finalize import finalize_join, install_joins
 from app.joins.read import UnknownJoin, read_join
@@ -64,15 +69,12 @@ class UnknownReceipt(LookupError):
     pass
 
 
-class ArchiveUnavailable(RuntimeError):
-    pass
-
-
 ERRORS = (
     ((InputError, EditionInputError, InvalidTrialInterval), 422, 'invalid_input'),
-    ((NoRoute, UnknownEdition, UnknownProof, UnknownOrder, UnknownReceipt, UnknownJoin), 404, 'not_found'),
+    ((NoRoute, UnknownEdition, UnknownProof, UnknownOrder, UnknownReceipt, UnknownJoin,
+      UnknownJoinRecord), 404, 'not_found'),
     ((IssueConflict, ClaimConflict, VoidConflict, BenchTicketConflict, MakeConflict,
-      ReceiptReplayConflict, JoinEvidenceConflict), 409, 'conflict'),
+      ReceiptReplayConflict, JoinEvidenceConflict, JoinRecordConflict), 409, 'conflict'),
     ((ArchiveUnavailable,), 503, 'archive_unavailable'),
 )
 HANDLED_ERRORS = tuple(error for group, _, _ in ERRORS for error in group)
@@ -174,6 +176,18 @@ class Bench:
                     raise UnknownReceipt('Receipt does not exist')
                 basis = resolve_loaded_ticket(self.store, receipt.ticket_id)
                 return 200, {'receipt': asdict(receipt), 'loaded': asdict(basis)}
+            case 'POST', ('join-record',):
+                return 200, store_join_record(self.store, body)
+            case 'GET', ('join-records', 'by-order', order_id):
+                record = fetch_order_join_record(self.store, order_id)
+                if record is None:
+                    raise UnknownJoinRecord('Formal join record does not exist at this bench')
+                return 200, record
+            case 'GET', ('join-records', join_id):
+                record = fetch_join_record(self.store, join_id)
+                if record is None:
+                    raise UnknownJoinRecord('Formal join record does not exist at this bench')
+                return 200, record
         raise NoRoute('Unknown bench route')
 
 
@@ -181,30 +195,19 @@ class Intake:
     def __init__(self, database, archive_urls):
         self.database = database
         self.archive_urls = archive_urls
+        self.archive = BenchArchive(archive_urls)
         install_joins(database)
-
-    def _archive(self, side, receipt_id):
-        base = self.archive_urls[side].rstrip('/')
-        url = f'{base}/bench/{side}/receipts/{quote(receipt_id, safe="")}'
-        try:
-            with build_opener(ProxyHandler({})).open(url, timeout=4) as response:
-                return json.load(response)
-        except HTTPError as error:
-            with error:
-                if error.code == 404:
-                    return None
-            raise ArchiveUnavailable(f'{side} bench archive could not supply its original') from error
-        except (URLError, TimeoutError, OSError, ValueError) as error:
-            raise ArchiveUnavailable(f'{side} bench archive could not supply its original') from error
 
     def dispatch(self, method, path, body):
         match method, path:
             case 'POST', ('joins',):
                 _fields(body, 'order_id', optional=('receipts',))
-                joined = finalize_join(self.database, _text(body, 'order_id'), body.get('receipts'), self._archive)
+                joined = finalize_join(
+                    self.database, _text(body, 'order_id'), body.get('receipts'), self.archive,
+                )
                 return 200, asdict(joined)
             case 'GET', ('joins', join_id):
-                return 200, read_join(self.database, join_id)
+                return 200, read_join(self.database, join_id, self.archive)
         raise NoRoute('Unknown intake route')
 
 

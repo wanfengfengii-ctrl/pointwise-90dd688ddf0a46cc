@@ -98,7 +98,7 @@ class WorkshopFixture:
         return result
 
     def count(self, role, table):
-        if table not in {'editions', 'proofs', 'orders', 'tickets', 'claims', 'voids', 'loaded', 'trials', 'receipts', 'joins'}:
+        if table not in {'editions', 'proofs', 'orders', 'tickets', 'claims', 'voids', 'loaded', 'trials', 'receipts', 'joins', 'join_records'}:
             raise ValueError('Unknown fixture table')
         with closing(sqlite3.connect(self.paths[role].as_uri() + '?mode=ro', uri=True)) as connection:
             return connection.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0]
